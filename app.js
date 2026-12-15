@@ -4,23 +4,23 @@
 const KEY = "budget-app-v1";
 const SPEND = ["Rent", "Groceries", "Eating out & delivery", "Transit & Uber", "Shopping",
   "Bills & subscriptions", "Money sent home", "Other card payments", "Other"];
-const SAVE = "Savings";
+const SAVE = "Moved to investments";
 const CATS = ["Income", ...SPEND, SAVE, "Ignore"];
 const CAT_HELP = {
   Income: "Pay and other money in",
-  Savings: "Money moved into savings (e.g. Wealthsimple). Money taken back out counts as negative.",
+  [SAVE]: "Your own money moved to an investment account (e.g. Wealthsimple). Not spending - it stays part of your savings.",
   Ignore: "Not counted (card payments already itemised, transfers between your own accounts)",
 };
 
 const DEFAULT_RULES = [
   ["PAYMENT RECEIVED", "Ignore"], ["AMERICAN EXPRESS", "Ignore"],
   ["PAYROLL DEPOSIT", "Income"],
-  ["E-TRANSFER", "Money sent home"],
+  ["DEPOSIT - FREE INTERAC", "Other"], ["E-TRANSFER", "Money sent home"],
   ["INSTACART", "Groceries"], ["COSTCO", "Groceries"], ["SAFEWAY", "Groceries"],
   ["DASHMART", "Groceries"], ["DESIMART", "Groceries"],
-  ["UBER TRIP", "Transit & Uber"], ["UBER HOLDINGS", "Transit & Uber"], ["COMPASS", "Transit & Uber"],
+  ["UBER TRIP", "Transit & Uber"], ["UBERTRIP", "Transit & Uber"], ["UBER HOLDINGS", "Transit & Uber"], ["COMPASS", "Transit & Uber"],
   ["DASHPASS", "Eating out & delivery"], ["UBER ONE", "Eating out & delivery"],
-  ["UBER EATS", "Eating out & delivery"], ["DOORDASH", "Eating out & delivery"],
+  ["UBER EATS", "Eating out & delivery"], ["UBEREATS", "Eating out & delivery"], ["DOORDASH", "Eating out & delivery"],
   ["HOT POT", "Eating out & delivery"], ["SUSHI", "Eating out & delivery"], ["GRILL", "Eating out & delivery"],
   ["CAMBIE", "Eating out & delivery"], ["THE YARD", "Eating out & delivery"],
   ["UNIQLO", "Shopping"], ["BANANA", "Shopping"], ["BARBER", "Shopping"], ["AMAZON", "Shopping"],
@@ -28,7 +28,7 @@ const DEFAULT_RULES = [
   ["APPLE", "Bills & subscriptions"], ["ANTHROPIC", "Bills & subscriptions"], ["NUMBERBARN", "Bills & subscriptions"],
   ["TELUS", "Bills & subscriptions"], ["ANYTIME FITNESS", "Bills & subscriptions"],
   ["MEMBERSHIP FEE", "Bills & subscriptions"], ["MONTHLY FEES", "Bills & subscriptions"],
-  ["WEALTHSIMPLE", "Savings"],
+  ["WEALTHSIMPLE", SAVE],
   ["BMO MASTERCARD", "Other card payments"],
 ].map(([text, cat, amount, nextMonth]) => ({ text, cat, amount: amount ?? null, nextMonth: !!nextMonth }));
 
@@ -41,8 +41,14 @@ let flash = "";
 
 function blank() { return { version: 1, tx: [], rules: DEFAULT_RULES.map(r => ({ ...r })), limits: {}, imports: [] }; }
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.tx)) return s; } catch (e) {}
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.tx)) return migrate(s); } catch (e) {}
   return blank();
+}
+function migrate(s) {
+  // older versions called the investment category "Savings"
+  for (const t of s.tx || []) if (t.cat === "Savings") t.cat = SAVE;
+  for (const r of s.rules || []) if (r.cat === "Savings") r.cat = SAVE;
+  return s;
 }
 function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
 
@@ -88,8 +94,8 @@ function totals() {
 function monthSummary(tm = {}) {
   const income = -(tm.Income || 0);
   const spending = SPEND.reduce((a, c) => a + (tm[c] || 0), 0);
-  const saved = tm[SAVE] || 0;
-  return { income, spending, saved, left: income - spending - saved };
+  // savings = everything left after spending (money moved to investments is still yours)
+  return { income, spending, saved: income - spending, invested: tm[SAVE] || 0 };
 }
 function months() { return Object.keys(totals()).sort(); }
 
@@ -159,7 +165,7 @@ async function restoreBackup(f) {
     const d = JSON.parse(await f.text());
     if (!d || !Array.isArray(d.tx)) throw new Error("not a budget backup");
     if (S.tx.length && !confirm(`Replace everything in this browser with the backup "${f.name}"?`)) return;
-    S = { ...blank(), ...d };
+    S = migrate({ ...blank(), ...d });
     if (Array.isArray(d.addRules)) { S.rules = [...d.addRules, ...S.rules]; delete S.addRules; }
     save(); selMonth = null;
     flash = `Restored backup ${esc(f.name)}: ${S.tx.length} transactions.`;
@@ -204,11 +210,11 @@ function overview() {
   <div class="tiles">
     <div class="tile"><div class="lab">Money in</div><div class="num">${money(sm.income)}</div></div>
     <div class="tile"><div class="lab">Spending</div><div class="num">${money(sm.spending)}</div></div>
-    <div class="tile"><div class="lab">Saved (into savings accounts)</div><div class="num ${sm.saved >= 0 ? "pos" : "neg"}">${money(sm.saved)}</div>
-      <div class="small muted">Not tracked: ${money(sm.left)}</div></div>
+    <div class="tile"><div class="lab">Saved (pay − spending)</div><div class="num ${sm.saved >= 0 ? "pos" : "neg"}">${money(sm.saved)}</div>
+      ${sm.invested ? `<div class="small muted">incl. ${money(sm.invested)} moved to investments</div>` : ""}</div>
   </div>
   <div class="card chart"><h2>Saved each month</h2>${savedChart(shown, T)}
-    <div class="small muted">Money moved into savings minus money taken out. Click a bar to see that month.</div></div>
+    <div class="small muted">Pay minus spending. Below the line = you spent more than you earned. Click a bar to see that month.</div></div>
   ${limitsCard(T[selMonth] || {})}
   <div class="card"><h2>Month by month</h2><div class="scroll">${monthTable(shown, T)}</div></div>`;
 }
@@ -216,7 +222,7 @@ function overview() {
 function savedChart(ms, T) {
   if (!ms.length) return "";
   const vals = ms.map(m => monthSummary(T[m]).saved);
-  const W = 720, H = 220, padL = 8, padR = 8, top = 24, bot = 28;
+  const W = 480, H = 200, padL = 8, padR = 8, top = 24, bot = 28;
   const max = Math.max(0, ...vals), min = Math.min(0, ...vals);
   const span = (max - min) || 1;
   const y = v => top + (max - v) / span * (H - top - bot);
@@ -264,10 +270,9 @@ function monthTable(ms, T) {
     b += `<tr><td>${esc(c)}</td>${ms.map(m => cell((T[m] || {})[c] || 0)).join("")}</tr>`;
   }
   b += `<tr class="total"><td>Total spending</td>${S_.map(s => cell(s.spending)).join("")}</tr>`;
-  b += `<tr class="saverow"><td>Saved</td>${S_.map(s => cell(s.saved, s.saved >= 0 ? "pos" : "neg")).join("")}</tr>`;
-  b += `<tr class="sub"><td>Not tracked (pay − spending − saved)</td>${S_.map(s => cell(s.left)).join("")}</tr>`;
-  return `<table>${head}${b}</table>
-  <p class="small muted">"Not tracked" is money that isn't in your statements as spending or savings – it's still in your bank, or went somewhere the statements don't show (cash, another card).</p>`;
+  b += `<tr class="saverow"><td>Saved (pay − spending)</td>${S_.map(s => cell(s.saved, s.saved >= 0 ? "pos" : "neg")).join("")}</tr>`;
+  if (S_.some(s => Math.abs(s.invested) > 0.005)) b += `<tr class="sub"><td>of which moved to investments</td>${S_.map(s => cell(s.invested)).join("")}</tr>`;
+  return `<table>${head}${b}</table>`;
 }
 
 function transactions() {
