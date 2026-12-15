@@ -127,3 +127,4 @@ tr.sub td { color: var(--muted); font-size: 13px; }
 .msg { padding: 10px 12px; border-radius: 8px; background: var(--chip); margin-bottom: 12px; }
 .empty { text-align: center; padding: 40px 16px; }
 .empty h2 { font-size: 20px; }
+th.avg, td.avg { background: var(--chip); font-style: italic; }

@@ -5,16 +5,18 @@ const KEY = "budget-app-v1";
 const SPEND = ["Rent", "Groceries", "Eating out & delivery", "Transit & Uber", "Shopping",
   "Bills & subscriptions", "Money sent home", "Other card payments", "Other"];
 const SAVE = "Moved to investments";
-const CATS = ["Income", ...SPEND, SAVE, "Ignore"];
+const EXTRA = "Extra income";
+const CATS = ["Income", EXTRA, ...SPEND, SAVE, "Ignore"];
 const CAT_HELP = {
-  Income: "Pay and other money in",
+  Income: "Take-home pay (counted in savings)",
+  [EXTRA]: "Benefits, one-off deposits, refunds from others - shown separately, not counted in savings",
   [SAVE]: "Your own money moved to an investment account (e.g. Wealthsimple). Not spending - it stays part of your savings.",
   Ignore: "Not counted (card payments already itemised, transfers between your own accounts)",
 };
 
 const DEFAULT_RULES = [
   ["PAYMENT RECEIVED", "Ignore"], ["AMERICAN EXPRESS", "Ignore"],
-  ["PAYROLL DEPOSIT", "Income"],
+  ["PAYROLL DEPOSIT", "Income"], ["BENEFIT", EXTRA],
   ["DEPOSIT - FREE INTERAC", "Other"], ["E-TRANSFER", "Money sent home"],
   ["INSTACART", "Groceries"], ["COSTCO", "Groceries"], ["SAFEWAY", "Groceries"],
   ["DASHMART", "Groceries"], ["DESIMART", "Groceries"],
@@ -73,7 +75,7 @@ function catOf(t) {
   if (t.cat) return t.cat;
   const r = ruleFor(t);
   if (r) return r.cat;
-  return t.amount < 0 ? "Income" : "Other";
+  return t.amount < 0 ? EXTRA : "Other";
 }
 function monthOf(t) {
   if (t.month) return t.month;
@@ -93,9 +95,10 @@ function totals() {
 }
 function monthSummary(tm = {}) {
   const income = -(tm.Income || 0);
+  const extra = -(tm[EXTRA] || 0);
   const spending = SPEND.reduce((a, c) => a + (tm[c] || 0), 0);
   // savings = everything left after spending (money moved to investments is still yours)
-  return { income, spending, saved: income - spending, invested: tm[SAVE] || 0 };
+  return { income, extra, spending, saved: income - spending, invested: tm[SAVE] || 0 };
 }
 function months() { return Object.keys(totals()).sort(); }
 
@@ -223,21 +226,35 @@ function overview() {
   <div class="row" style="margin-bottom:12px"><select id="mpick">${opts}</select>
     <span class="spacer"></span><label class="small muted">Import statements <input type="file" id="files" multiple accept=".xlsx,.xls,.csv,.json"></label></div>
   <div class="tiles">
-    <div class="tile"><div class="lab">Money in</div><div class="num">${money(sm.income)}</div></div>
+    <div class="tile"><div class="lab">Take-home pay</div><div class="num">${money(sm.income)}</div>${sm.extra ? `<div class="small muted">+ ${money(sm.extra)} extra (not counted)</div>` : ""}</div>
     <div class="tile"><div class="lab">Spending</div><div class="num">${money(sm.spending)}</div></div>
     <div class="tile"><div class="lab">Saved (pay − spending)</div><div class="num ${sm.saved >= 0 ? "pos" : "neg"}">${money(sm.saved)}</div>
       ${sm.invested ? `<div class="small muted">incl. ${money(sm.invested)} moved to investments</div>` : ""}</div>
   </div>
+  ${avgCard(ms, T)}
   <div class="card chart"><h2>Saved each month</h2>${savedChart(shown, T)}
     <div class="small muted">Pay minus spending. Below the line = you spent more than you earned. Click a bar to see that month.</div></div>
   ${limitsCard(T[selMonth] || {})}
   <div class="card"><h2>Month by month</h2><div class="scroll">${monthTable(shown, T)}</div></div>`;
 }
 
+function avgCard(ms, T) {
+  const am = avgMonths(ms);
+  if (!am.length) return "";
+  const A = f => am.reduce((a, m) => a + f(monthSummary(T[m])), 0) / am.length;
+  const sv = A(s => s.saved);
+  return `<div class="card"><h2>Average per month, ${monthName(am[0], true)} – ${monthName(am[am.length - 1], true)}</h2>
+    <div class="row" style="gap:28px">
+      <div><div class="small muted">Take-home pay</div><div style="font-size:20px;font-weight:650">${money(A(s => s.income))}</div></div>
+      <div><div class="small muted">Spending</div><div style="font-size:20px;font-weight:650">${money(A(s => s.spending))}</div></div>
+      <div><div class="small muted">Saved</div><div style="font-size:20px;font-weight:650;color:var(${sv >= 0 ? "--good" : "--crit"})">${money(sv)}</div></div>
+    </div><div class="small muted" style="margin-top:6px">Pay only - extra money in is not counted. Change the start month under "Month by month".</div></div>`;
+}
+
 function savedChart(ms, T) {
   if (!ms.length) return "";
   const vals = ms.map(m => monthSummary(T[m]).saved);
-  const W = 480, H = 200, padL = 8, padR = 8, top = 24, bot = 28;
+  const W = 480, H = 210, padL = 8, padR = 8, top = 24, bot = 44;
   const max = Math.max(0, ...vals), min = Math.min(0, ...vals);
   const span = (max - min) || 1;
   const y = v => top + (max - v) / span * (H - top - bot);
@@ -275,30 +292,56 @@ function limitsCard(tm) {
   return `<div class="card"><h2>Spending limits – ${monthName(selMonth, true)}</h2>${rows}</div>`;
 }
 
+/* months that are complete (the month of the latest real transaction is still in progress) */
+function partialMonth() {
+  const last = S.tx.filter(t => !t.estimate).reduce((a, t) => t.date > a ? t.date : a, "");
+  if (!last) return null;
+  const [y, m] = last.slice(0, 7).split("-").map(Number);
+  return Number(last.slice(8, 10)) < new Date(y, m, 0).getDate() ? last.slice(0, 7) : null;
+}
+function avgMonths(ms) {
+  const part = partialMonth();
+  const full = ms.filter(m => m !== part);
+  const from = S.avgFrom && full.includes(S.avgFrom) ? S.avgFrom : full[Math.max(0, full.length - 3)];
+  return full.filter(m => m >= from);
+}
+
 function monthTable(ms, T) {
   const cell = (v, cls = "") => `<td class="num ${cls}">${money(v)}</td>`;
-  const head = `<tr><th></th>${ms.map(m => `<th class="num">${monthName(m)}</th>`).join("")}</tr>`;
-  const S_ = ms.map(m => monthSummary(T[m]));
-  let b = `<tr><td><b>Money in</b></td>${S_.map(s => cell(s.income)).join("")}</tr>`;
+  const am = avgMonths(ms);
+  const avg = f => am.length ? am.reduce((a, m) => a + f(m), 0) / am.length : null;
+  const acell = (v, cls = "") => `<td class="num avg ${cls}">${money(v)}</td>`;
+  const SM = Object.fromEntries(ms.map(m => [m, monthSummary(T[m])]));
+  const row = (label, f, cls = "", colour = false) => {
+    const a = avg(f);
+    return `<tr class="${cls}"><td>${label}</td>${ms.map(m => { const v = f(m); return cell(v, colour ? (v >= 0 ? "pos" : "neg") : ""); }).join("")}${acell(a, colour && a != null ? (a >= 0 ? "pos" : "neg") : "")}</tr>`;
+  };
+  const avgLabel = am.length ? `Avg ${monthName(am[0])}–${monthName(am[am.length - 1])}` : "Avg";
+  const head = `<tr><th></th>${ms.map(m => `<th class="num">${monthName(m)}${m === partialMonth() ? "*" : ""}</th>`).join("")}<th class="num avg">${avgLabel}</th></tr>`;
+  let b = row("<b>Take-home pay</b>", m => SM[m].income);
   for (const c of SPEND) {
     if (!ms.some(m => Math.abs((T[m] || {})[c] || 0) > 0.005)) continue;
-    b += `<tr><td>${esc(c)}</td>${ms.map(m => cell((T[m] || {})[c] || 0)).join("")}</tr>`;
+    b += row(esc(c), m => (T[m] || {})[c] || 0);
   }
-  b += `<tr class="total"><td>Total spending</td>${S_.map(s => cell(s.spending)).join("")}</tr>`;
-  b += `<tr class="saverow"><td>Saved (pay − spending)</td>${S_.map(s => cell(s.saved, s.saved >= 0 ? "pos" : "neg")).join("")}</tr>`;
-  if (S_.some(s => Math.abs(s.invested) > 0.005)) b += `<tr class="sub"><td>of which moved to investments</td>${S_.map(s => cell(s.invested)).join("")}</tr>`;
+  b += row("Total spending", m => SM[m].spending, "total");
+  b += row("Saved (pay − spending)", m => SM[m].saved, "saverow", true);
+  if (ms.some(m => Math.abs(SM[m].extra) > 0.005)) b += row("Extra money in (not counted above)", m => SM[m].extra, "sub");
+  if (ms.some(m => Math.abs(SM[m].invested) > 0.005)) b += row("of which moved to investments", m => SM[m].invested, "sub");
   const R = ms.map(runningAt);
+  const blank = `<td></td>`;
   if (R[0]) {
-    b += `<tr><td colspan="${ms.length + 1}" style="padding-top:18px"><b>Running total</b> <span class="small muted">– end of each month</span></td></tr>`;
-    b += `<tr class="sub"><td>Bank balance</td>${R.map(r => cell(r.bank)).join("")}</tr>`;
-    b += `<tr class="sub"><td>+ Moved to investments</td>${R.map(r => cell(r.invested)).join("")}</tr>`;
-    b += `<tr class="sub"><td>− Still owed on cards</td>${R.map(r => cell(r.owed)).join("")}</tr>`;
-    b += `<tr class="total"><td>What you have minus what you owe</td>${R.map(r => cell(r.total)).join("")}</tr>`;
-    b += `<tr class="sub"><td colspan="${ms.length + 1}">Last month is up to ${R[R.length - 1].asOf}. Savings per month and this total differ only by timing (rent paid the month before, cards paid later).</td></tr>`;
+    b += `<tr><td colspan="${ms.length + 2}" style="padding-top:18px"><b>Running total</b> <span class="small muted">– end of each month, includes extra money in</span></td></tr>`;
+    b += `<tr class="sub"><td>Bank balance</td>${R.map(r => cell(r.bank)).join("")}${blank}</tr>`;
+    b += `<tr class="sub"><td>+ Moved to investments</td>${R.map(r => cell(r.invested)).join("")}${blank}</tr>`;
+    b += `<tr class="sub"><td>− Still owed on cards</td>${R.map(r => cell(r.owed)).join("")}${blank}</tr>`;
+    b += `<tr class="total"><td>What you have minus what you owe</td>${R.map(r => cell(r.total)).join("")}${blank}</tr>`;
+    b += `<tr class="sub"><td colspan="${ms.length + 2}">Last month is up to ${R[R.length - 1].asOf}. Savings per month and this total differ by timing (rent paid the month before, cards paid later) and by extra money in.</td></tr>`;
   } else {
-    b += `<tr class="sub"><td colspan="${ms.length + 1}">Add your starting bank balance on the Data tab to see a running total.</td></tr>`;
+    b += `<tr class="sub"><td colspan="${ms.length + 2}">Add your starting bank balance on the Data tab to see a running total.</td></tr>`;
   }
-  return `<table>${head}${b}</table>`;
+  const full = ms.filter(m => m !== partialMonth());
+  const pick = `<label class="small muted">Average from <select id="avgfrom">${full.map(m => `<option value="${m}" ${m === am[0] ? "selected" : ""}>${monthName(m, true)}</option>`).join("")}</select></label>`;
+  return `<div class="row" style="margin-bottom:8px">${pick}${partialMonth() ? `<span class="small muted">* month still in progress, not in the average</span>` : ""}</div><table>${head}${b}</table>`;
 }
 
 function transactions() {
@@ -386,6 +429,7 @@ function data() {
 const bind = {
   overview() {
     $("#mpick")?.addEventListener("change", e => { selMonth = e.target.value; render(); });
+    $("#avgfrom")?.addEventListener("change", e => { S.avgFrom = e.target.value; save(); render(); });
     document.querySelectorAll(".chart .bar").forEach(b => {
       b.addEventListener("click", () => { selMonth = b.dataset.m; render(); });
       b.addEventListener("mousemove", e => showTip(e, b.dataset.tip));
