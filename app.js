@@ -99,6 +99,21 @@ function monthSummary(tm = {}) {
 }
 function months() { return Object.keys(totals()).sort(); }
 
+/* running total at the end of month m (or the last real transaction, if earlier) */
+function runningAt(m) {
+  if (!S.start || S.start.amount == null || !S.start.date) return null;
+  const real = S.tx.filter(t => !t.estimate);
+  const last = real.reduce((a, t) => t.date > a ? t.date : a, "");
+  const [y, mo] = m.split("-").map(Number);
+  let end = `${m}-${String(new Date(y, mo, 0).getDate()).padStart(2, "0")}`;
+  if (last && last < end) end = last;
+  const upto = real.filter(t => t.date >= S.start.date && t.date <= end);
+  const bank = S.start.amount - upto.filter(t => t.source === "Chequing").reduce((a, t) => a + t.amount, 0);
+  const invested = upto.filter(t => catOf(t) === SAVE).reduce((a, t) => a + t.amount, 0);
+  const total = S.start.amount - upto.filter(t => !["Ignore", SAVE].includes(catOf(t))).reduce((a, t) => a + t.amount, 0);
+  return { bank, invested, owed: bank + invested - total, total, asOf: end };
+}
+
 /* ---------- import ---------- */
 function cellDate(v) {
   if (v instanceof Date) return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, "0")}-${String(v.getDate()).padStart(2, "0")}`;
@@ -272,6 +287,17 @@ function monthTable(ms, T) {
   b += `<tr class="total"><td>Total spending</td>${S_.map(s => cell(s.spending)).join("")}</tr>`;
   b += `<tr class="saverow"><td>Saved (pay − spending)</td>${S_.map(s => cell(s.saved, s.saved >= 0 ? "pos" : "neg")).join("")}</tr>`;
   if (S_.some(s => Math.abs(s.invested) > 0.005)) b += `<tr class="sub"><td>of which moved to investments</td>${S_.map(s => cell(s.invested)).join("")}</tr>`;
+  const R = ms.map(runningAt);
+  if (R[0]) {
+    b += `<tr><td colspan="${ms.length + 1}" style="padding-top:18px"><b>Running total</b> <span class="small muted">– end of each month</span></td></tr>`;
+    b += `<tr class="sub"><td>Bank balance</td>${R.map(r => cell(r.bank)).join("")}</tr>`;
+    b += `<tr class="sub"><td>+ Moved to investments</td>${R.map(r => cell(r.invested)).join("")}</tr>`;
+    b += `<tr class="sub"><td>− Still owed on cards</td>${R.map(r => cell(r.owed)).join("")}</tr>`;
+    b += `<tr class="total"><td>What you have minus what you owe</td>${R.map(r => cell(r.total)).join("")}</tr>`;
+    b += `<tr class="sub"><td colspan="${ms.length + 1}">Last month is up to ${R[R.length - 1].asOf}. Savings per month and this total differ only by timing (rent paid the month before, cards paid later).</td></tr>`;
+  } else {
+    b += `<tr class="sub"><td colspan="${ms.length + 1}">Add your starting bank balance on the Data tab to see a running total.</td></tr>`;
+  }
   return `<table>${head}${b}</table>`;
 }
 
@@ -345,6 +371,10 @@ function data() {
     <p class="small muted">Amex "activity" exports and the chequing account export (.xlsx or .csv). Importing the same statement twice is safe – repeats are skipped. You can also drop files anywhere on the page.</p>
     <div class="droparea" id="droparea"><input type="file" id="files" multiple accept=".xlsx,.xls,.csv,.json"></div>
     ${imp ? `<h2 style="margin-top:16px">Recent imports</h2><table><tr><th>File</th><th>Imported</th><th class="num">New</th></tr>${imp}</table>` : ""}</div>
+  <div class="card"><h2>Starting bank balance</h2>
+    <p class="small muted">Your chequing balance at the start of your first statement. Used for the running total.</p>
+    <div class="row"><label>Date <input type="date" id="sdate" value="${esc(S.start?.date || "")}"></label>
+    <label>Balance $ <input type="number" step="0.01" id="samt" value="${S.start?.amount ?? ""}" style="width:130px"></label></div></div>
   <div class="card"><h2>Backup</h2>
     <p class="small muted">Your data lives only in this browser. Download a backup to keep it safe, or to move it to your phone or another computer (open the app there and restore the file).</p>
     <div class="row"><button id="exp" class="primary">Download backup</button>
@@ -412,6 +442,8 @@ const bind = {
   },
   data() {
     $("#exp").addEventListener("click", exportBackup);
+    const setStart = () => { const d = $("#sdate").value, a = $("#samt").value; S.start = d && a !== "" ? { date: d, amount: Number(a) } : null; save(); };
+    $("#sdate").addEventListener("change", setStart); $("#samt").addEventListener("change", setStart);
     $("#restore").addEventListener("change", e => e.target.files[0] && restoreBackup(e.target.files[0]));
     $("#wipe").addEventListener("click", () => {
       if (confirm("Erase every transaction, rule and limit stored in this browser? Download a backup first if you want to keep them.")) {
