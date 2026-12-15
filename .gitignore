@@ -1,0 +1,6 @@
+# personal financial data must never be committed
+*.xlsx
+*.xls
+*.csv
+*.json
+*.pdf

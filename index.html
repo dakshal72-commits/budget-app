@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Budget</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1>Budget</h1>
+  <nav id="tabs">
+    <button data-view="overview" class="on">Overview</button>
+    <button data-view="transactions">Transactions</button>
+    <button data-view="limits">Limits</button>
+    <button data-view="rules">Rules</button>
+    <button data-view="data">Data</button>
+  </nav>
+</header>
+<main id="app"></main>
+<div id="tip" class="tip" hidden></div>
+<div id="drop" class="drop" hidden><div>Drop statements to import</div></div>
+<footer class="foot">Your data is saved only in this browser. Nothing is uploaded anywhere.</footer>
+</body>
+</html>
